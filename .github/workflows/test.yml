@@ -1,0 +1,89 @@
+name: Tests
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy: { fail-fast: false, matrix: { os: [windows-latest, windows-2022] } }
+    runs-on: "${{ matrix.os }}"
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python tests/test_limits.py
+      - run: python tests/test_reader.py py
+        if: always()
+      - name: The real Claude Code, signed out
+        if: always()
+        run: irm https://claude.ai/install.ps1 | iex
+      - name: Install, use and remove it like the README says
+        if: always()
+        run: |
+          pip install -q pillow
+          Remove-Item -Force -ErrorAction SilentlyContinue "$HOME\.claude\settings.json"
+          python tests/test_install.py shots
+      - name: Use the real window
+        if: always()
+        run: python tests/test_window.py shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "${{ matrix.os }}", path: shots }
+
+  linux:
+    strategy: { fail-fast: false, matrix: { system: ["ubuntu:24.04", "ubuntu:22.04", "debian:12"] } }
+    runs-on: ubuntu-latest
+    container: "${{ matrix.system }}"       # a bare system, so a step missing from the README shows up here
+    timeout-minutes: 15
+    env: { DEBIAN_FRONTEND: noninteractive, DISPLAY: ":9", LANG: C.UTF-8, HOME: /root }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Only what the README asks for
+        run: |
+          apt-get update -q
+          apt-get install -yq python3-tk
+          python3 tests/test_limits.py
+          python3 tests/test_reader.py py
+      - name: What only the tests need
+        if: always()
+        run: |
+          apt-get install -yq xvfb openbox x11-utils x11-xserver-utils python3-pil curl ca-certificates procps
+          curl -fsSL https://claude.ai/install.sh | bash
+          rm -f ~/.claude/settings.json
+          (Xvfb :9 -screen 0 1280x900x24 & sleep 2; openbox & sleep 1) > /dev/null 2>&1
+      - name: Install, use and remove it like the README says
+        if: always()
+        run: python3 tests/test_install.py shots
+      - name: Use the real window
+        if: always()
+        run: python3 tests/test_window.py shots
+      - id: name
+        if: always()
+        run: echo "name=$(echo '${{ matrix.system }}' | tr ':' '-')" >> "$GITHUB_OUTPUT"
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "${{ steps.name.outputs.name }}", path: shots }
+
+  mac:
+    strategy: { fail-fast: false, matrix: { os: [macos-15, macos-26] } }
+    runs-on: "${{ matrix.os }}"
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./build.sh
+      - run: /usr/bin/python3 tests/test_limits.py
+      - run: /usr/bin/python3 tests/test_reader.py
+      - run: '"build/Token Pop.app/Contents/MacOS/TokenPop" --try-window'
+      - name: Install and remove it on a Mac without Claude Code
+        run: |
+          zsh install.sh
+          sleep 4
+          pgrep -x TokenPop
+          grep -q limits.py ~/.claude/settings.json
+          zsh uninstall.sh
+          sleep 1
+          ! pgrep -x TokenPop
+          ! grep -q limits.py ~/.claude/settings.json
+          test ! -e "/Applications/Token Pop.app"
